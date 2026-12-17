@@ -416,7 +416,7 @@ function duplicateTemplate(src){
   }
   return copy;
 }
-function openItem(id, preset){
+function openItem(id, preset, onSaved){
   const it = id ? S.items.get(id) : (preset&&typeof preset==="object" ? preset : {type:preset||S.type||"chemical"});
   if(!it) return;
   const isNew=!id;
@@ -462,7 +462,7 @@ function openItem(id, preset){
       createdBy:it.createdBy||S.me||null,createdAt:it.createdAt||new Date().toISOString(),updatedBy:S.me||null,updatedAt:new Date().toISOString()};
     for(const k of Object.keys(doc)) if(doc[k]===""||doc[k]==null) delete doc[k];
     save.disabled=true;
-    try{ const ref=isNew?db.collection("items").doc():db.collection("items").doc(id); await ref.set(doc); toast(isNew?"Item added":"Saved"); closeSheet(); }
+    try{ const ref=isNew?db.collection("items").doc():db.collection("items").doc(id); await ref.set(doc); toast(isNew?"Item added":"Saved"); closeSheet(); if(onSaved) await onSaved(ref.id,doc); }
     catch(e){save.disabled=false;writeFailed(e)}
   }},isNew?"Add item":"Save changes");
   let armed=false;
@@ -471,9 +471,9 @@ function openItem(id, preset){
     try{await db.collection("items").doc(id).delete();toast("Deleted");closeSheet()}catch(e){writeFailed(e)}}},"Delete");
   const reorder=!isNew&&ORDERABLE.has(it.type)&&h("button",{class:"btn",disabled:S.readonly,onclick:()=>openRequest(null,it)},"Request reorder");
   const dup=!isNew&&STRAINLIKE.has(it.type)&&h("button",{class:"btn",disabled:S.readonly,title:"Start a new "+(TYPES[it.type]?.one||"item").toLowerCase()+" with this one's details",onclick:()=>openItem(null,duplicateTemplate(it))},"Duplicate");
-  const isCopy=isNew&&preset&&typeof preset==="object";
-  const meta=isCopy?"New "+(TYPES[it.type]?.one||"item").toLowerCase()+", copied — change what's different and add it":isNew?"New item":[TYPES[it.type]?.one, x(it,"entered")?"Entered "+fmtDate(x(it,"entered")):(it.createdAt&&!String(it.createdAt).startsWith("2026-01-27")?"Added "+fmtDate(String(it.createdAt).slice(0,10)):""), it.updatedAt?`Last edited ${new Date(it.updatedAt).toLocaleDateString()}${it.updatedBy?" by "+who(it.updatedBy):""}`:(STRAINLIKE.has(it.type)?"Imported from FileMaker":"Imported from the Quartzy spreadsheet")].filter(Boolean).join(" · ");
-  sheet(isCopy?"Duplicate of "+preset._copyOf:isNew?"Add item":it.name, meta, body, [del, h("span",{class:"spacer"}), dup, reorder, h("button",{class:"btn",onclick:closeSheet},"Cancel"), save].filter(Boolean));
+  const isCopy=isNew&&preset&&typeof preset==="object"&&!preset._fromOrder;
+  const meta=isNew&&preset&&preset._fromOrder?"From a received order — check the details, choose where it goes and add it":isCopy?"New "+(TYPES[it.type]?.one||"item").toLowerCase()+", copied — change what's different and add it":isNew?"New item":[TYPES[it.type]?.one, x(it,"entered")?"Entered "+fmtDate(x(it,"entered")):(it.createdAt&&!String(it.createdAt).startsWith("2026-01-27")?"Added "+fmtDate(String(it.createdAt).slice(0,10)):""), it.updatedAt?`Last edited ${new Date(it.updatedAt).toLocaleDateString()}${it.updatedBy?" by "+who(it.updatedBy):""}`:(STRAINLIKE.has(it.type)?"Imported from FileMaker":"Imported from the Quartzy spreadsheet")].filter(Boolean).join(" · ");
+  sheet(isCopy?"Duplicate of "+preset._copyOf:isNew&&preset&&preset._fromOrder?"Add to inventory":isNew?"Add item":it.name, meta, body, [del, h("span",{class:"spacer"}), dup, reorder, h("button",{class:"btn",onclick:closeSheet},"Cancel"), save].filter(Boolean));
 }
 
 /* ---------- orders ---------- */
@@ -485,12 +485,15 @@ function openRequest(rid, fromItem){
     field("r-catalog","Catalog #",r.catalog), field("r-supplier","Supplier",r.supplier),
     field("r-qty","Quantity",r.qty,{type:"number",min:"1",step:"1",inputmode:"numeric"}), field("r-price","Unit price (€)",r.unitPrice,{type:"number",min:"0",step:"0.01"}),
     field("r-urgent","Priority",r.urgent?"urgent":"normal",{select:[["normal","Normal"],["urgent","Urgent"]]}),
-    field("r-notes","Notes (grant, project, why)",r.notes,{wide:true,area:true})),
-    r.itemId&&S.items.has(r.itemId)?h("div",{class:"seqinfo"},"Linked to inventory: "+S.items.get(r.itemId).name+". Marking it received adds the quantity to stock."):null];
+    field("r-notes","Notes (grant, project, why)",r.notes,{wide:true,area:true}),
+    !(r.itemId&&S.items.has(r.itemId))?field("r-type","Goes in inventory section",r.type||"",{select:[["","Not sure yet"],...ORDER.map(t=>[t,TYPES[t].label])]}):null),
+    r.itemId&&S.items.has(r.itemId)?h("div",{class:"seqinfo"},"Linked to inventory: "+S.items.get(r.itemId).name+". Marking it received adds the quantity to stock."):h("div",{class:"seqinfo"},"Not in the inventory yet. When it arrives, “Mark received” opens a new item with these details so it can be added."),
+    !isNew&&r.status==="received"&&!(r.itemId&&S.items.has(r.itemId))?h("button",{class:"btn primary",disabled:S.readonly,onclick:()=>addOrderToInventory(r)},"Add to inventory"):null];
   const save=h("button",{class:"btn primary",disabled:S.readonly,onclick:async()=>{
     const v=k=>document.getElementById(k).value.trim();
     const name=v("r-name"); if(!name){toast("Say what to order.");return}
     const doc={...r,name,catalog:v("r-catalog"),supplier:v("r-supplier"),qty:Math.max(1,parseInt(v("r-qty"))||1),unitPrice:v("r-price")===""?null:parseFloat(v("r-price")),urgent:v("r-urgent")==="urgent",notes:v("r-notes")};
+    const tSel=document.getElementById("r-type"); if(tSel) doc.type=tSel.value;
     delete doc.id;
     if(isNew){doc.status="requested";doc.requestedBy=S.me||null;doc.requestedAt=new Date().toISOString();doc.history=[{s:"requested",by:S.me||null,at:doc.requestedAt}]}
     for(const k of Object.keys(doc)) if(doc[k]===""||doc[k]==null) delete doc[k];
@@ -531,8 +534,27 @@ async function advance(r){
       const upd={stock:n,lastPurchase:at.slice(0,10),updatedBy:S.me||null,updatedAt:at}; if(typeof r.unitPrice==="number") upd.price=r.unitPrice;
       await db.collection("items").doc(r.itemId).update(upd);
       toast(`Received · ${it.name} now ${n} in stock`);
+    } else if(next[0]==="received"){
+      toast("Received · now add it to the inventory");
+      addOrderToInventory({...r,status:"received"});
     } else toast("Moved to "+next[1]);
   }catch(e){writeFailed(e)}
+}
+/* A received order that isn't in the inventory yet: open a new item filled in
+   from the order; once saved, link the order to it so it isn't added twice. */
+function addOrderToInventory(r){
+  const at=new Date().toISOString(), day=at.slice(0,10);
+  const note=["Added from an order request"+(r.requestedBy?" by "+String(r.requestedBy).split("@")[0]:"")+" on "+fmtDate(day)+".",r.notes||""].filter(Boolean).join(" ");
+  const preset={_fromOrder:true,type:r.type||S.type||"chemical",name:r.name||"",catalog:r.catalog||"",supplier:r.supplier||"",
+    stock:r.qty||1,price:typeof r.unitPrice==="number"?r.unitPrice:null,lastPurchase:day,lastOrdered:(r.orderedAt||"").slice(0,10)||undefined,notes:note,extra:{}};
+  if(STRAINLIKE.has(preset.type)) preset.extra.entered=day;
+  openItem(null,preset,async(itemId,doc)=>{
+    try{
+      if(preset.lastOrdered) await db.collection("items").doc(itemId).update({lastOrdered:preset.lastOrdered});
+      await db.collection("requests").doc(r.id).update({itemId,type:doc.type,addedToInventoryAt:at,addedToInventoryBy:S.me||null});
+      toast(`${doc.name} added to the inventory`);
+    }catch(e){writeFailed(e)}
+  });
 }
 function renderBoard(){
   const all=[...S.reqs.values()];
@@ -552,7 +574,7 @@ function renderBoard(){
         h("div",{class:"m"},[r.qty+" ×",r.catalog,r.supplier,typeof r.unitPrice==="number"?eur.format(r.unitPrice*(r.qty||1)):""].filter(Boolean).join(" · ")),
         h("div",{class:"m"},"Asked by "+who(r.requestedBy)+" · "+new Date(r.requestedAt).toLocaleDateString()),
         r.notes&&h("div",{class:"m"},r.notes),
-        h("div",{class:"acts"},next&&h("button",{class:"btn sm primary",disabled:S.readonly,onclick:()=>advance(r)},next[0]==="received"?"Mark received":"Mark "+next[1].toLowerCase()),h("button",{class:"btn sm",onclick:()=>openRequest(r.id)},"Details"))
+        h("div",{class:"acts"},next&&h("button",{class:"btn sm primary",disabled:S.readonly,onclick:()=>advance(r)},next[0]==="received"?"Mark received":"Mark "+next[1].toLowerCase()),s==="received"&&!(r.itemId&&S.items.has(r.itemId))&&h("button",{class:"btn sm primary",disabled:S.readonly,title:"This order isn't in the inventory yet",onclick:()=>addOrderToInventory(r)},"Add to inventory"),h("button",{class:"btn sm",onclick:()=>openRequest(r.id)},"Details"))
       )):h("div",{class:"none"},s==="requested"?"No open requests. Open an item and choose “Request reorder”.":s==="received"?"Nothing received in the last 60 days.":"Empty"));
   }));
 }
